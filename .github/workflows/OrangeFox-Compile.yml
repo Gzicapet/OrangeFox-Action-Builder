@@ -158,6 +158,28 @@ jobs:
         wget "https://github.com/ymdzq/OrangeFox_Recovery/commit/55743730c43681a777c4eacddd9d64a84dce3a54.patch" -O wlan2.patch
         git am wlan2.patch
         fi
+        # FIX: OrangeFox default theme sets screen_h = %screen_original_h% + 96
+        # (the "real gestures" default). On devices whose aspect ratio differs
+        # from the theme's 1080x1920 design (this device: 1116x2480) that +96 is
+        # scaled and pushes bottom-anchored UI past the screen bottom, causing
+        # overlap with the bottom bar. Keep gestures, drop the +96.
+        NAVXML="gui/theme/portrait_hdpi/themes/navbar.xml"
+        if [ -f "$NAVXML" ]; then
+          cat > "$NAVXML" <<'NAVEOF'
+        <?xml version="1.0"?>
+        <recovery>
+          <variables>
+            <variable name="navbar_disable" value="1"/>
+            <variable name="navbar_disable_add" value="0"/>
+            <variable name="screen_h" value="%screen_original_h%"/>
+            <variable name="real_gestures_enable" value="1"/>
+          </variables>
+        </recovery>
+        NAVEOF
+          echo "==> patched default theme navbar.xml (screen_h = screen_original_h, no +96)"
+        else
+          echo "==> navbar.xml not found at $NAVXML"
+        fi
 
     - name: Add WLAN support For 14.1 Branch
       if: inputs.MANIFEST_BRANCH == '14.1' && inputs.ADD_WLAN_SUPPORT
