@@ -137,6 +137,13 @@ jobs:
         # the existing checkouts alone.
         sed -i 's#</manifest>#    <remove-project name="platform/external/zstd" />\n    <remove-project name="android_system_update_engine" />\n    <remove-project name="android_system_vold" />\n</manifest>#' ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}/.repo/manifests/twrp-default.xml
         repo sync
+        # repo sync deletes the worktrees of projects dropped from the manifest, so put
+        # the three OrangeFox-patched projects back after the sync (their plain git
+        # checkouts are what the build needs; e.g. libkeystoreinfo lives in system/vold).
+        rm -rf system/update_engine system/vold external/zstd
+        git clone https://gitlab.com/OrangeFox/system/update_engine.git -b fox_12.1 system/update_engine
+        git clone https://gitlab.com/OrangeFox/system/vold.git -b fox_12.1 system/vold
+        git clone https://gitlab.com/OrangeFox/external/zstd.git -b fox_12.1 external/zstd
         mv ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}/bootable/recovery-ofrp ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}/bootable/recovery
         cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}/bionic/
         wget "https://github.com/adontoo/OrangeFox-android_platform_bionic/commit/85b1a7100083006927376f30bb8a67885c6dd71f.patch" -O bionic.patch
