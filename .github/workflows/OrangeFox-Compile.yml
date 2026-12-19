@@ -171,6 +171,16 @@ jobs:
         wget "https://github.com/ymdzq/OrangeFox_Recovery/commit/55743730c43681a777c4eacddd9d64a84dce3a54.patch" -O wlan2.patch
         git am wlan2.patch
         fi
+        # FIX: AOSP 12.1 tree's libkeystore-attestation-application-id.so is built against a
+        # newer libbinder (needs Parcel::enforceNoDataAvail, an Android 13+ API) that the
+        # 12.1 libbinder does not have. With TW_INCLUDE_CRYPTO the recovery binary links this
+        # lib through libtar/libvold and then fails to load ("cannot locate symbol ..."), so
+        # init crash-loops and the device stays on the boot logo. Nothing at runtime uses the
+        # lib, so drop it from the two link lists.
+        sed -i '/libkeystore-attestation-application-id/d' libtar/Android.mk
+        sed -i '/"libkeystore-attestation-application-id",/d' ../../system/vold/Android.bp
+        echo "==> dropped libkeystore-attestation-application-id from libtar/vold link lists"
+        grep -c "libkeystore-attestation" libtar/Android.mk ../../system/vold/Android.bp || true
         # FIX: OrangeFox default theme sets screen_h = %screen_original_h% + 96
         # (the "real gestures" default). On devices whose aspect ratio differs
         # from the theme's 1080x1920 design (this device: 1116x2480) that +96 is
