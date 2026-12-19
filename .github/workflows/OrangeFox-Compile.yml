@@ -179,6 +179,9 @@ jobs:
         # lib, so drop it from the two link lists.
         sed -i '/libkeystore-attestation-application-id/d' libtar/Android.mk
         sed -i '/"libkeystore-attestation-application-id",/d' ../../system/vold/Android.bp
+        # That module also exported system/security/keystore/include, so add it back explicitly.
+        grep -q 'system/security/keystore/include' ../../system/vold/Android.bp || \
+          sed -i 's#"system/core/gatekeeperd/include"#"system/core/gatekeeperd/include",\n        "system/security/keystore/include"#' ../../system/vold/Android.bp
         echo "==> dropped libkeystore-attestation-application-id from libtar/vold link lists"
         grep -c "libkeystore-attestation" libtar/Android.mk ../../system/vold/Android.bp || true
         # FIX: OrangeFox default theme sets screen_h = %screen_original_h% + 96
