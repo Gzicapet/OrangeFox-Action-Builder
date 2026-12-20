@@ -1,0 +1,178 @@
+name: PBRP - Build
+
+# PBRP (PitchBlack Recovery Project) build for Nubia Z60 Ultra (NX721J)
+# Based on the working OrangeFox workflow, stripped of OrangeFox-only steps.
+#
+# Differences from OrangeFox:
+#   * manifest: PitchBlackRecoveryProject/manifest_pb (branch e.g. android-12.1)
+#   * vendor:   vendor/pb/config/common.mk (NOT vendor/twrp)
+#   * product:  pb_NX721J  -> lunch pb_NX721J-eng
+#   * make:     mka pbrp
+#
+# To use: put this file in .github/workflows/ and run it from the Actions tab.
+
+on:
+  workflow_dispatch:
+    inputs:
+      MANIFEST_BRANCH:
+        description: 'PBRP manifest branch (PitchBlackRecoveryProject/manifest_pb)'
+        required: true
+        default: 'android-12.1'
+        type: choice
+        options:
+        - android-12.1
+        - android-14.0
+        - android-11.0
+      DEVICE_TREE:
+        description: 'Device tree URL'
+        required: true
+        default: 'https://github.com/Gzicapet/device_nubia_NX721J'
+      DEVICE_TREE_BRANCH:
+        description: 'Device tree branch'
+        required: true
+        default: 'main'
+      DEVICE_PATH:
+        description: 'Device path inside the Android tree'
+        required: true
+        default: 'device/nubia/NX721J'
+      DEVICE_NAME:
+        description: 'Device codename'
+        required: true
+        default: 'NX721J'
+      USE_CCACHE:
+        description: 'Use ccache for compilation'
+        required: true
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    name: Build PBRP for ${{ inputs.DEVICE_NAME }}
+    runs-on: ubuntu-22.04
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    permissions:
+      contents: write
+
+    steps:
+    - name: Clean-up
+      uses: rokibhasansagar/slimhub_actions@main
+      continue-on-error: true
+
+    - name: Maximize build space
+      uses: easimon/maximize-build-space@master
+      with:
+        root-reserve-mb: '3072'
+
+    - name: Build Environment
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y aria2 zram-tools || true
+        sudo apt-get install -y linux-modules-extra-$(uname -r) 2>/dev/null || echo "linux-modules-extra not available (non-fatal)"
+        git clone https://gitlab.com/OrangeFox/misc/scripts.git -b master
+        cd scripts
+        sudo bash setup/android_build_env.sh
+        cd .. && rm -rf scripts || true
+
+    - name: Setup ccache
+      if: inputs.USE_CCACHE
+      uses: hendrikmuhs/ccache-action@v1.2
+      with:
+        max-size: "2G"
+        create-symlink: true
+
+    - name: Setup zram
+      run: |
+        sudo modprobe zram
+        sudo sed -i 's/^#PERCENT=50/PERCENT=90/' /etc/default/zramswap
+        sudo sed -i 's/^#PRIORITY=100/PRIORITY=1000/' /etc/default/zramswap
+        sudo systemctl restart zramswap
+        zramctl
+
+    - name: Repo init and sync (PBRP manifest_pb)
+      run: |
+        mkdir -p ~/bin
+        curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+        chmod a+x ~/bin/repo
+        export PATH=~/bin:$PATH
+        git config --global user.name "${{ github.actor }}"
+        git config --global user.email "${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com"
+        mkdir -p ${GITHUB_WORKSPACE}/pbrp
+        cd ${GITHUB_WORKSPACE}/pbrp
+        repo init --depth=1 -u https://github.com/PitchBlackRecoveryProject/manifest_pb.git -b ${{ inputs.MANIFEST_BRANCH }}
+        repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+
+    - name: Clone device tree
+      run: |
+        cd ${GITHUB_WORKSPACE}/pbrp
+        git clone ${{ inputs.DEVICE_TREE }} -b ${{ inputs.DEVICE_TREE_BRANCH }} ${{ inputs.DEVICE_PATH }}
+        cd ${{ inputs.DEVICE_PATH }}
+        echo "COMMIT_ID=$(git rev-parse HEAD)" >> $GITHUB_ENV
+
+    - name: Show source layout (diagnostics)
+      run: |
+        cd ${GITHUB_WORKSPACE}/pbrp
+        ls || true
+        echo '--- vendor/pb ---'; ls vendor/pb 2>/dev/null || echo '(no vendor/pb)'
+        echo '--- vendor/twrp ---'; ls vendor/twrp 2>/dev/null || echo '(no vendor/twrp)'
+        echo '--- bootable/recovery ---'; ls bootable/recovery 2>/dev/null | head -20 || true
+        echo '--- manifest ---'; head -40 .repo/manifest.xml 2>/dev/null || true
+
+    - name: Known Android 12.1 workarounds (guarded)
+      run: |
+        cd ${GITHUB_WORKSPACE}/pbrp
+        # Same 12.1 ABI problem OrangeFox hit: libkeystore-attestation-application-id.so
+        # references a newer libbinder symbol. Drop it from the link lists if present.
+        if [ -f bootable/recovery/libtar/Android.mk ] && grep -q libkeystore-attestation-application-id bootable/recovery/libtar/Android.mk; then
+          sed -i '/libkeystore-attestation-application-id/d' bootable/recovery/libtar/Android.mk
+          echo "patched bootable/recovery/libtar/Android.mk"
+        fi
+        if [ -f system/vold/Android.bp ] && grep -q libkeystore-attestation-application-id system/vold/Android.bp; then
+          sed -i '/"libkeystore-attestation-application-id",/d' system/vold/Android.bp
+          grep -q 'system/security/keystore/include' system/vold/Android.bp || \
+            sed -i 's#"system/core/gatekeeperd/include"#"system/core/gatekeeperd/include",\n        "system/security/keystore/include"#' system/vold/Android.bp
+          echo "patched system/vold/Android.bp"
+        fi
+        echo "workarounds done"
+
+    - name: Building PBRP
+      run: |
+        cd ${GITHUB_WORKSPACE}/pbrp
+        if [[ "${{ inputs.USE_CCACHE }}" == "true" ]]; then
+          export USE_CCACHE=1
+          export CCACHE_EXEC=/usr/bin/ccache
+        fi
+        source build/envsetup.sh
+        export ALLOW_MISSING_DEPENDENCIES=true
+        lunch pb_${{ inputs.DEVICE_NAME }}-eng
+        mka pbrp || mka recoveryimage
+
+    - name: Collect outputs
+      run: |
+        OUT=${GITHUB_WORKSPACE}/pbrp/out/target/product/${{ inputs.DEVICE_NAME }}
+        ls -lh $OUT/*.img $OUT/*.zip 2>/dev/null || true
+        mkdir -p ${GITHUB_WORKSPACE}/artifact
+        cp -f $OUT/recovery.img ${GITHUB_WORKSPACE}/artifact/ 2>/dev/null || true
+        cp -f $OUT/PBRP*.img ${GITHUB_WORKSPACE}/artifact/ 2>/dev/null || true
+        cp -f $OUT/PBRP*.zip ${GITHUB_WORKSPACE}/artifact/ 2>/dev/null || true
+        ls -lh ${GITHUB_WORKSPACE}/artifact || true
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: PBRP-NX721J-${{ github.run_number }}
+        path: artifact/*
+        if-no-files-found: warn
+
+    - name: Upload to Release
+      if: success()
+      uses: softprops/action-gh-release@master
+      with:
+        files: artifact/*
+        name: PBRP for ${{ inputs.DEVICE_NAME }} // run ${{ github.run_number }}
+        tag_name: pbrp-${{ github.run_number }}
+        body: |
+          ## PBRP build (unofficial)
+          Manifest branch: `${{ inputs.MANIFEST_BRANCH }}`
+          Device tree: ${{ inputs.DEVICE_TREE }} @ ${{ inputs.DEVICE_TREE_BRANCH }}
+          Device commit: ${{ env.COMMIT_ID }}
